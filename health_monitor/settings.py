@@ -62,7 +62,7 @@ ROOT_URLCONF = 'health_monitor.urls'
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        'DIRS': [],
+        'DIRS': [BASE_DIR / 'templates'],
         'APP_DIRS': True,
         'OPTIONS': {
             'context_processors': [
@@ -211,3 +211,8 @@ CSRF_COOKIE_SAMESITE = 'Strict'
 # Additional security headers
 SECURE_BROWSER_XSS_FILTER = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
+
+# Admin Site Configuration
+ADMIN_SITE_HEADER = "Health Monitor Administration"
+ADMIN_SITE_TITLE = "Health Monitor Admin"
+ADMIN_INDEX_TITLE = "Welcome to Health Monitor Administration"

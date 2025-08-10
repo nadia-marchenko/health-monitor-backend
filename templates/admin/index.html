@@ -1,0 +1,84 @@
+{% extends "admin/index.html" %}
+{% load i18n %}
+
+{% block content %}
+<div class="module">
+    <h2>📊 User Statistics</h2>
+    <div class="stats-container" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 15px; margin-bottom: 25px; margin-top: 25px;">
+        <div class="stat-card" style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 20px; border-radius: 8px; text-align: center; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+            <div style="font-size: 28px; font-weight: bold; margin-bottom: 5px;">{{ total_users }}</div>
+            <div style="font-size: 14px; opacity: 0.9;">Total Users</div>
+        </div>
+        <div class="stat-card" style="background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%); color: white; padding: 20px; border-radius: 8px; text-align: center; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+            <div style="font-size: 28px; font-weight: bold; margin-bottom: 5px;">{{ active_users }}</div>
+            <div style="font-size: 14px; opacity: 0.9;">Active Users</div>
+        </div>
+        <div class="stat-card" style="background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%); color: white; padding: 20px; border-radius: 8px; text-align: center; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+            <div style="font-size: 28px; font-weight: bold; margin-bottom: 5px;">{{ staff_users }}</div>
+            <div style="font-size: 14px; opacity: 0.9;">Staff Users</div>
+        </div>
+        <div class="stat-card" style="background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%); color: white; padding: 20px; border-radius: 8px; text-align: center; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+            <div style="font-size: 28px; font-weight: bold; margin-bottom: 5px;">{{ superusers }}</div>
+            <div style="font-size: 14px; opacity: 0.9;">Superusers</div>
+        </div>
+        <div class="stat-card" style="background: linear-gradient(135deg, #fa709a 0%, #fee140 100%); color: white; padding: 20px; border-radius: 8px; text-align: center; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+            <div style="font-size: 28px; font-weight: bold; margin-bottom: 5px;">{{ verified_emails }}</div>
+            <div style="font-size: 14px; opacity: 0.9;">Verified Emails</div>
+        </div>
+    </div>
+</div>
+
+{% if recent_users %}
+<div class="module">
+    <h2>👥 Recent Users</h2>
+    <div class="table-container" style="overflow-x: auto;">
+        <table class="recent-users-table" style="width: 100%; border-collapse: collapse; background: white; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+            <thead>
+                <tr style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white;">
+                    <th style="padding: 12px 15px; text-align: left; font-weight: 600; border-bottom: 2px solid #ddd;">Username</th>
+                    <th style="padding: 12px 15px; text-align: left; font-weight: 600; border-bottom: 2px solid #ddd;">Email</th>
+                    <th style="padding: 12px 15px; text-align: left; font-weight: 600; border-bottom: 2px solid #ddd;">Name</th>
+                    <th style="padding: 12px 15px; text-align: left; font-weight: 600; border-bottom: 2px solid #ddd;">Joined</th>
+                    <th style="padding: 12px 15px; text-align: left; font-weight: 600; border-bottom: 2px solid #ddd;">Status</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for user in recent_users %}
+                <tr style="border-bottom: 1px solid #eee; transition: background-color 0.2s;">
+                    <td style="padding: 12px 15px;">
+                        <a href="{% url 'admin:authentication_user_change' user.id %}" style="color: #667eea; text-decoration: none; font-weight: 500;">{{ user.username }}</a>
+                    </td>
+                    <td style="padding: 12px 15px; color: #666;">{{ user.email }}</td>
+                    <td style="padding: 12px 15px;">
+                        {% if user.first_name or user.last_name %}
+                            <span style="font-weight: 500; color: #333;">{{ user.first_name }} {{ user.last_name }}</span>
+                        {% else %}
+                            <em style="color: #999; font-style: italic;">No name provided</em>
+                        {% endif %}
+                    </td>
+                    <td style="padding: 12px 15px; color: #666;">{{ user.date_joined|date:"M d, Y" }}</td>
+                    <td style="padding: 12px 15px;">
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                            {% if user.is_active %}
+                                <span style="background: #28a745; color: white; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 500;">✓ Active</span>
+                            {% else %}
+                                <span style="background: #dc3545; color: white; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 500;">✗ Inactive</span>
+                            {% endif %}
+                            {% if user.is_staff %}
+                                <span style="background: #ffc107; color: #212529; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 500;">👑 Staff</span>
+                            {% endif %}
+                            {% if user.is_superuser %}
+                                <span style="background: #dc3545; color: white; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 500;">⚡ Superuser</span>
+                            {% endif %}
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
+{{ block.super }}
+{% endblock %}
