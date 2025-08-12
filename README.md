@@ -1,15 +1,24 @@
 # Health Monitor Backend
 
-A Django REST API backend with JWT authentication, secure cookie handling, and bcrypt password hashing.
+A Django REST API backend with JWT authentication, health analysis document parsing, and AI-powered verification.
 
 ## Features
 
+### Authentication & Security
 - **JWT Authentication**: Access and refresh tokens with automatic rotation
 - **Secure Cookies**: httpOnly, Secure, SameSite=Strict cookies for token storage
 - **bcrypt Password Hashing**: Industry-standard password security
 - **CORS Support**: Configured for frontend integration
 - **User Management**: Registration, login, profile management, password change
 - **Django Built-in Auth**: Extensible authentication system ready for OAuth providers
+
+### Health Analysis
+- **Document Upload**: Support for PDF and image files (JPEG, PNG, TIFF, BMP)
+- **OCR Processing**: Automatic text extraction from medical documents
+- **AI Verification**: Google Gemini integration for data validation
+- **Health Data Parsing**: Extract values for Vitamin D, B12, Iron, Zinc, and more
+- **Analysis History**: Track health metrics over time
+- **Reference Ranges**: Built-in normal ranges for common lab tests
 
 ## Quick Start
 
@@ -33,6 +42,9 @@ SECRET_KEY=your-secret-key-here-change-in-production
 ALLOWED_HOSTS=localhost,127.0.0.1
 CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
 DATABASE_URL=sqlite:///db.sqlite3
+
+# Health Analysis (Optional)
+GEMINI_API_KEY=your-gemini-api-key-for-ai-verification
 ```
 
 ### 3. Run Migrations
@@ -48,7 +60,13 @@ python manage.py migrate
 python manage.py createsuperuser
 ```
 
-### 5. Start Development Server
+### 5. Populate Analysis Types
+
+```bash
+python manage.py populate_analysis_types
+```
+
+### 6. Start Development Server
 
 ```bash
 python manage.py runserver
@@ -73,6 +91,17 @@ The API will be available at: `http://127.0.0.1:8000/`
 | `/api/auth/health/` | GET | Health check | No |
 
 *Refresh endpoint uses httpOnly cookie, no Authorization header needed
+
+### Health Analysis
+
+| Endpoint | Method | Description | Auth Required |
+|----------|--------|-------------|---------------|
+| `/api/health-analysis/upload/` | POST | Upload and parse health document | Yes |
+| `/api/health-analysis/types/` | GET | Get available analysis types | Yes |
+| `/api/health-analysis/results/` | GET | Get user's analysis results | Yes |
+| `/api/health-analysis/history/{id}/` | GET | Get history for analysis type | Yes |
+| `/api/health-analysis/documents/` | GET | Get user's uploaded documents | Yes |
+| `/api/health-analysis/health/` | GET | Service health check | No |
 
 ### Request/Response Examples
 

@@ -1,0 +1,21 @@
+from django.urls import path
+from . import views
+
+urlpatterns = [
+    # Document upload and processing
+    path('upload/', views.upload_health_document, name='upload_health_document'),
+    
+    # Analysis types and results
+    path('types/', views.list_analysis_types, name='list_analysis_types'),
+    path('results/', views.list_user_analyses, name='list_user_analyses'),
+    path('history/<int:analysis_type_id>/', views.analysis_history, name='analysis_history'),
+    
+    # Documents
+    path('documents/', views.list_user_documents, name='list_user_documents'),
+    
+    # Health check
+    path('health/', views.health_check, name='health_analysis_health_check'),
+    
+    # API status check
+    path('api-status/', views.check_gemini_api, name='check_gemini_api'),
+]
