@@ -56,6 +56,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'health_analysis.middleware.IframeDocumentMiddleware',
 ]
 
 ROOT_URLCONF = 'health_monitor.urls'
@@ -194,6 +195,29 @@ CORS_ALLOWED_ORIGINS = config(
 
 CORS_ALLOW_CREDENTIALS = True
 
+# Additional CORS settings for iframe embedding
+CORS_ALLOW_ALL_ORIGINS = DEBUG  # Allow all origins in development
+CORS_ALLOW_METHODS = [
+    'DELETE',
+    'GET',
+    'HEAD',
+    'OPTIONS',
+    'PATCH',
+    'POST',
+    'PUT',
+]
+CORS_ALLOW_HEADERS = [
+    'accept',
+    'accept-encoding',
+    'authorization',
+    'content-type',
+    'dnt',
+    'origin',
+    'user-agent',
+    'x-csrftoken',
+    'x-requested-with',
+]
+
 # Cookie Configuration for JWT
 JWT_AUTH_COOKIE = 'access_token'
 JWT_AUTH_REFRESH_COOKIE = 'refresh_token'
@@ -212,6 +236,22 @@ CSRF_COOKIE_SAMESITE = 'Strict'
 # Additional security headers
 SECURE_BROWSER_XSS_FILTER = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
+
+# Allow iframe embedding for media files (PDFs and images)
+# This allows frontend to display uploaded documents in iframes
+# In development, allow cross-origin iframe embedding for frontend on different port
+X_FRAME_OPTIONS = 'ALLOWALL' if DEBUG else 'SAMEORIGIN'
+
+# Content Security Policy - allow iframe embedding for media files
+CSP_DEFAULT_SRC = ("'self'",)
+CSP_FRAME_SRC = ("'self'", "data:", "blob:", "http://localhost:3000", "http://127.0.0.1:3000") if DEBUG else ("'self'", "data:", "blob:")
+CSP_OBJECT_SRC = ("'none'",)
+CSP_SCRIPT_SRC = ("'self'",)
+CSP_STYLE_SRC = ("'self'", "'unsafe-inline'")
+CSP_IMG_SRC = ("'self'", "data:", "blob:")  # Allow data and blob URLs for images
+
+# Additional iframe and CORS settings for document viewing
+CORS_EXPOSE_HEADERS = ['Content-Disposition', 'Content-Length', 'Content-Type']
 
 # Admin Site Configuration
 ADMIN_SITE_HEADER = "Health Monitor Administration"

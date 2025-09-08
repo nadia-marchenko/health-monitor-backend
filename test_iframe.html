@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Iframe Test - Health Analysis Document</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #333;
+            text-align: center;
+        }
+        .iframe-container {
+            margin: 20px 0;
+            border: 2px solid #ddd;
+            border-radius: 4px;
+            overflow: hidden;
+        }
+        iframe {
+            width: 100%;
+            height: 600px;
+            border: none;
+        }
+        .status {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 4px;
+            font-weight: bold;
+        }
+        .success {
+            background-color: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+        .error {
+            background-color: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+        .info {
+            background-color: #d1ecf1;
+            color: #0c5460;
+            border: 1px solid #bee5eb;
+        }
+        .test-buttons {
+            text-align: center;
+            margin: 20px 0;
+        }
+        .btn {
+            padding: 10px 20px;
+            margin: 0 10px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        .btn-primary {
+            background-color: #007bff;
+            color: white;
+        }
+        .btn-secondary {
+            background-color: #6c757d;
+            color: white;
+        }
+        .btn:hover {
+            opacity: 0.8;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Health Analysis Document Viewer Test</h1>
+        
+        <div class="status info">
+            <strong>Test Status:</strong> This page tests iframe embedding from http://localhost:3000 to http://localhost:8000
+        </div>
+        
+        <div class="test-buttons">
+            <button class="btn btn-primary" onclick="testIframe()">Test Iframe Access</button>
+            <button class="btn btn-secondary" onclick="openNewTab()">Open in New Tab</button>
+            <button class="btn btn-secondary" onclick="checkHeaders()">Check CORS Headers</button>
+        </div>
+        
+        <div id="status" class="status"></div>
+        
+        <div class="iframe-container">
+            <iframe 
+                id="documentIframe"
+                src="http://localhost:8000/api/health-analysis/document/11/"
+                title="Document Viewer"
+                onload="handleIframeLoad()"
+                onerror="handleIframeError()">
+            </iframe>
+        </div>
+        
+        <div class="status info">
+            <strong>Note:</strong> The iframe above should load without cross-origin errors. 
+            If you see a 401 error, that's expected (authentication required), but the iframe should still load properly.
+        </div>
+    </div>
+
+    <script>
+        function handleIframeLoad() {
+            const status = document.getElementById('status');
+            status.className = 'status success';
+            status.innerHTML = '✅ Iframe loaded successfully! No cross-origin errors.';
+        }
+        
+        function handleIframeError() {
+            const status = document.getElementById('status');
+            status.className = 'status error';
+            status.innerHTML = '❌ Iframe failed to load. Check console for details.';
+        }
+        
+        function testIframe() {
+            const iframe = document.getElementById('documentIframe');
+            const status = document.getElementById('status');
+            
+            try {
+                // This should NOT cause a security error anymore
+                if (iframe.contentWindow) {
+                    status.className = 'status success';
+                    status.innerHTML = '✅ Iframe contentWindow accessible (read-only)';
+                } else {
+                    status.className = 'status error';
+                    status.innerHTML = '❌ Iframe contentWindow not accessible';
+                }
+            } catch (error) {
+                status.className = 'status error';
+                status.innerHTML = `❌ Security Error: ${error.message}`;
+            }
+        }
+        
+        function openNewTab() {
+            window.open('http://localhost:8000/api/health-analysis/document/11/', '_blank');
+        }
+        
+        function checkHeaders() {
+            fetch('http://localhost:8000/api/health-analysis/document/11/', {
+                method: 'HEAD',
+                mode: 'cors',
+                credentials: 'include'
+            })
+            .then(response => {
+                const status = document.getElementById('status');
+                status.className = 'status success';
+                status.innerHTML = `✅ CORS Headers OK - Status: ${response.status}`;
+                
+                // Log headers
+                console.log('Response headers:', response.headers);
+                for (let [key, value] of response.headers.entries()) {
+                    console.log(`${key}: ${value}`);
+                }
+            })
+            .catch(error => {
+                const status = document.getElementById('status');
+                status.className = 'status error';
+                status.innerHTML = `❌ CORS Error: ${error.message}`;
+            });
+        }
+        
+        // Auto-test on page load
+        window.addEventListener('load', () => {
+            setTimeout(checkHeaders, 1000);
+        });
+    </script>
+</body>
+</html>
+

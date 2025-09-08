@@ -122,27 +122,30 @@ class DocumentParser:
         lines = text.split('\n')
         
         for i, line in enumerate(lines):
-            line = line.strip().lower()
+            line = line.strip()
             if not line:
                 continue
-                
-            # Look for analysis patterns
+            
+            # Look for analysis patterns with improved matching
             for analysis_name, patterns in self.common_analysis_patterns.items():
                 for pattern in patterns:
                     if re.search(pattern, line, re.IGNORECASE):
                         # Found potential analysis, now look for values
-                        value_info = self._extract_value_from_line(line)
+                        value_info = self._extract_value_from_line_improved(line, lines, i)
                         if not value_info:
                             # Check next few lines for values
                             for j in range(1, min(4, len(lines) - i)):
                                 next_line = lines[i + j].strip()
-                                value_info = self._extract_value_from_line(next_line)
+                                value_info = self._extract_value_from_line_improved(next_line, lines, i + j)
                                 if value_info:
                                     break
                         
                         if value_info:
+                            # Extract clean analysis name
+                            clean_name = self._extract_clean_analysis_name(line, analysis_name)
+                            
                             result = {
-                                'analysis_name': self._clean_analysis_name(line),
+                                'analysis_name': clean_name,
                                 'standard_name': analysis_name.replace('_', ' ').title(),
                                 'value': value_info['value'],
                                 'unit': value_info['unit'],
@@ -155,8 +158,129 @@ class DocumentParser:
         
         return self._deduplicate_results(results)
 
+    def _extract_value_from_line_improved(self, line: str, all_lines: List[str], line_index: int) -> Optional[Dict]:
+        """Extract numerical values and units from a line with improved parsing"""
+        # Improved patterns for medical values
+        # Handle decimal numbers better (e.g., 0.69, 1.25, etc.)
+        value_patterns = [
+            r'(\d+\.\d+)\s*([a-zA-Zμ/]+)',  # Decimal numbers (e.g., 0.69 ng/ml)
+            r'(\d+)\s*([a-zA-Zμ/]+)',       # Whole numbers (e.g., 25 ng/ml)
+            r'(\d+\.\d+)\s*([a-zA-Zμ/]+)',  # Another decimal pattern
+        ]
+        
+        for pattern in value_patterns:
+            matches = re.findall(pattern, line, re.IGNORECASE)
+            if matches:
+                for value_str, unit in matches:
+                    unit = unit.lower().strip()
+                    
+                    # Check if unit matches known medical units
+                    for unit_pattern in self.unit_patterns:
+                        if re.search(unit_pattern.lower(), unit):
+                            try:
+                                value = float(value_str)
+                                
+                                # Validate the value makes sense for medical tests
+                                if self._is_valid_medical_value(value, unit):
+                                    # Look for reference range in the same line or nearby lines
+                                    ref_range = self._extract_reference_range_improved(line, all_lines, line_index)
+                                    return {
+                                        'value': value,
+                                        'unit': unit,
+                                        'reference_range': ref_range
+                                    }
+                            except ValueError:
+                                continue
+        
+        return None
+
+    def _is_valid_medical_value(self, value: float, unit: str) -> bool:
+        """Check if the value makes sense for medical tests"""
+        # Define reasonable ranges for different units
+        unit_ranges = {
+            'ng/ml': (0.1, 1000),
+            'μg/l': (0.1, 1000),
+            'μg/dl': (0.1, 1000),
+            'nmol/l': (1, 10000),
+            'pmol/l': (1, 100000),
+            'mg/dl': (0.1, 1000),
+            'mg/l': (0.1, 1000),
+            'mmol/l': (0.01, 100),
+            'μmol/l': (0.1, 1000),
+            'iu/ml': (0.1, 10000),
+            'iu/l': (0.1, 100000),
+            'u/l': (0.1, 10000),
+            'mu/l': (0.1, 100000),
+        }
+        
+        for unit_pattern, (min_val, max_val) in unit_ranges.items():
+            if re.search(unit_pattern, unit):
+                return min_val <= value <= max_val
+        
+        # If unit not recognized, accept reasonable range
+        return 0.01 <= value <= 10000
+
+    def _extract_reference_range_improved(self, line: str, all_lines: List[str], line_index: int) -> str:
+        """Extract reference range from text with improved patterns"""
+        # Common reference range patterns
+        patterns = [
+            r'(?:ref|reference|normal)?\s*(?:range)?:?\s*(\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?)',
+            r'\((\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?)\)',
+            r'(\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?)\s*(?:ng/ml|μg/l|mg/dl|nmol/l|pmol/l|iu/ml|iu/l)',
+            r'(?:normal|reference):\s*(\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?)',
+        ]
+        
+        # Check current line
+        for pattern in patterns:
+            match = re.search(pattern, line, re.IGNORECASE)
+            if match:
+                return match.group(1)
+        
+        # Check nearby lines (within 2 lines)
+        for i in range(max(0, line_index - 2), min(len(all_lines), line_index + 3)):
+            if i == line_index:
+                continue
+            nearby_line = all_lines[i].strip()
+            for pattern in patterns:
+                match = re.search(pattern, nearby_line, re.IGNORECASE)
+                if match:
+                    return match.group(1)
+        
+        return ""
+
+    def _extract_clean_analysis_name(self, line: str, standard_name: str) -> str:
+        """Extract clean analysis name from line, avoiding person names"""
+        # Remove common person name patterns
+        line_clean = re.sub(r'\b(?:mr|mrs|ms|dr|prof)\s+\w+', '', line, flags=re.IGNORECASE)
+        line_clean = re.sub(r'\b\w+\s+\w+\s+(?:street|avenue|road|drive|lane)', '', line_clean, flags=re.IGNORECASE)
+        
+        # Look for analysis-specific keywords
+        analysis_keywords = {
+            'vitamin_d': ['vitamin d', '25-hydroxy', 'calcidiol', '25(oh)d'],
+            'vitamin_b12': ['vitamin b12', 'cobalamin', 'cyanocobalamin'],
+            'iron': ['iron', 'fe', 'ferritin'],
+            'zinc': ['zinc', 'zn'],
+            'magnesium': ['magnesium', 'mg'],
+            'calcium': ['calcium', 'ca'],
+        }
+        
+        keywords = analysis_keywords.get(standard_name, [])
+        for keyword in keywords:
+            if re.search(keyword, line_clean, re.IGNORECASE):
+                # Extract the part of the line containing the keyword
+                match = re.search(f'([^.]*{keyword}[^.]*)', line_clean, re.IGNORECASE)
+                if match:
+                    clean_name = match.group(1).strip()
+                    # Clean up the name
+                    clean_name = re.sub(r'[^\w\s]', ' ', clean_name)
+                    clean_name = ' '.join(clean_name.split())
+                    return clean_name.title()
+        
+        # Fallback: use standard name
+        return standard_name.replace('_', ' ').title()
+
     def _extract_value_from_line(self, line: str) -> Optional[Dict]:
-        """Extract numerical values and units from a line"""
+        """Extract numerical values and units from a line (legacy method)"""
         # Pattern to match numbers with units
         value_pattern = r'(\d+(?:\.\d+)?)\s*([a-zA-Zμ/]+)'
         
@@ -184,7 +308,7 @@ class DocumentParser:
         return None
 
     def _extract_reference_range(self, line: str) -> str:
-        """Extract reference range from text"""
+        """Extract reference range from text (legacy method)"""
         # Common reference range patterns
         patterns = [
             r'(?:ref|reference|normal)?\s*(?:range)?:?\s*(\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?)',

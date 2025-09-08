@@ -10,6 +10,7 @@ from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework.response import Response
 from django.db import transaction
 from django.conf import settings
+from django.http import FileResponse, Http404
 
 from .models import AnalysisType, HealthDocument, AnalysisResult, UserAnalysisHistory
 from .serializers import (
@@ -30,7 +31,8 @@ logger = logging.getLogger(__name__)
 def upload_health_document(request):
     """
     Upload and parse health document (PDF or image)
-    Returns parsed analysis results after AI verification
+    Returns parsed analysis results for user verification
+    Does NOT save to database - use /save-analysis/ endpoint to save verified data
     """
     serializer = DocumentUploadSerializer(data=request.data, context={'request': request})
     
@@ -38,21 +40,22 @@ def upload_health_document(request):
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
     
     try:
-        with transaction.atomic():
-            # Save the document
-            document = serializer.save()
-            
-            # Process the document
-            results = process_health_document(document)
-            
-            response_data = {
-                'message': 'Document uploaded and processed successfully',
-                'document': HealthDocumentSerializer(document, context={'request': request}).data,
-                'analysis_results': results,
-                'total_results': len(results)
-            }
-            
-            return Response(response_data, status=status.HTTP_201_CREATED)
+        # Save the document temporarily
+        document = serializer.save()
+        
+        # Process the document and get parsed results
+        parsed_results = parse_health_document_only(document)
+        
+        response_data = {
+            'message': 'Document uploaded and parsed successfully. Please verify the data before saving.',
+            'document_id': document.id,
+            'document': HealthDocumentSerializer(document, context={'request': request}).data,
+            'parsed_results': parsed_results,
+            'total_results': len(parsed_results),
+            'next_step': 'Verify the parsed data and use /save-analysis/ endpoint to save to database'
+        }
+        
+        return Response(response_data, status=status.HTTP_200_OK)
     
     except Exception as e:
         logger.error(f"Error processing document: {e}")
@@ -62,8 +65,109 @@ def upload_health_document(request):
         }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
-def process_health_document(document: HealthDocument) -> List[Dict]:
-    """Process uploaded health document and extract analysis results"""
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def save_verified_analysis(request):
+    """
+    Save verified analysis results to database
+    Requires document_id and verified analysis data
+    """
+    try:
+        document_id = request.data.get('document_id')
+        analysis_data = request.data.get('analysis_results', [])
+        
+        if not document_id:
+            return Response({
+                'error': 'document_id is required'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        if not analysis_data:
+            return Response({
+                'error': 'analysis_results array is required'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        # Get the document
+        try:
+            document = HealthDocument.objects.get(id=document_id, user=request.user)
+        except HealthDocument.DoesNotExist:
+            return Response({
+                'error': 'Document not found or access denied'
+            }, status=status.HTTP_404_NOT_FOUND)
+        
+        with transaction.atomic():
+            saved_results = []
+            
+            for analysis_item in analysis_data:
+                # Validate required fields
+                required_fields = ['analysis_name', 'value', 'unit']
+                for field in required_fields:
+                    if field not in analysis_item:
+                        return Response({
+                            'error': f'Missing required field: {field}'
+                        }, status=status.HTTP_400_BAD_REQUEST)
+                
+                # Try to match with existing analysis type
+                analysis_type = find_matching_analysis_type(analysis_item['analysis_name'])
+                
+                # Create AnalysisResult
+                analysis_result = AnalysisResult.objects.create(
+                    document=document,
+                    user=request.user,
+                    analysis_type=analysis_type,
+                    analysis_name=analysis_item['analysis_name'],
+                    value=float(analysis_item['value']),
+                    unit=analysis_item['unit'],
+                    reference_range=analysis_item.get('reference_range', ''),
+                    test_date=analysis_item.get('test_date') or extract_test_date(document.extracted_text),
+                    verification_status='verified',  # User verified
+                    ai_confidence_score=analysis_item.get('ai_confidence_score', 1.0),
+                    ai_suggested_name=analysis_item.get('ai_suggested_name', ''),
+                    ai_suggested_unit=analysis_item.get('ai_suggested_unit', ''),
+                    ai_notes=analysis_item.get('ai_notes', ''),
+                    raw_extracted_text=analysis_item.get('raw_text', '')
+                )
+                
+                # Add to user's analysis history
+                if analysis_type:
+                    UserAnalysisHistory.objects.create(
+                        user=request.user,
+                        analysis_type=analysis_type,
+                        analysis_result=analysis_result,
+                        value=float(analysis_item['value']),
+                        unit=analysis_item['unit'],
+                        test_date=analysis_result.test_date or date.today(),
+                        is_within_range=check_if_within_range(
+                            float(analysis_item['value']), 
+                            analysis_type
+                        ) if analysis_type else None
+                    )
+                
+                saved_results.append(
+                    AnalysisResultSerializer(analysis_result).data
+                )
+            
+            # Update document status
+            document.processing_status = 'completed'
+            document.ai_verification_status = 'completed'
+            document.processed_at = datetime.now()
+            document.save()
+            
+            return Response({
+                'message': 'Analysis results saved successfully',
+                'saved_results': saved_results,
+                'total_saved': len(saved_results)
+            }, status=status.HTTP_201_CREATED)
+    
+    except Exception as e:
+        logger.error(f"Error saving analysis results: {e}")
+        return Response({
+            'error': 'Failed to save analysis results',
+            'details': str(e)
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+def parse_health_document_only(document: HealthDocument) -> List[Dict]:
+    """Parse uploaded health document and return results without saving to DB"""
     parser = DocumentParser()
     verifier = GeminiVerifier()
     
@@ -90,7 +194,11 @@ def process_health_document(document: HealthDocument) -> List[Dict]:
             document.extracted_text = extracted_text
             
             if not extracted_text.strip():
-                raise Exception("No text could be extracted from the document")
+                document.processing_status = 'completed'
+                document.processing_error = 'No text could be extracted from the document'
+                document.processed_at = datetime.now()
+                document.save()
+                return []
             
             # Parse analysis results
             parsed_results = parser.parse_analysis_results(extracted_text)
@@ -102,53 +210,30 @@ def process_health_document(document: HealthDocument) -> List[Dict]:
                 document.save()
                 return []
             
-            # Process each result
+            # Process each result with AI verification
             analysis_results = []
             for parsed_result in parsed_results:
                 # AI verification
                 ai_verification = verifier.verify_analysis_result(parsed_result)
                 
-                # Try to match with existing analysis type
-                analysis_type = find_matching_analysis_type(
-                    ai_verification.get('suggested_name', parsed_result['analysis_name'])
-                )
+                # Prepare result for frontend
+                result = {
+                    'analysis_name': parsed_result['analysis_name'],
+                    'value': parsed_result['value'],
+                    'unit': parsed_result['unit'],
+                    'reference_range': parsed_result.get('reference_range', ''),
+                    'raw_text': parsed_result.get('raw_text', ''),
+                    'ai_verification': {
+                        'verified': ai_verification['verified'],
+                        'confidence': ai_verification['confidence'],
+                        'suggested_name': ai_verification['suggested_name'],
+                        'suggested_unit': ai_verification['suggested_unit'],
+                        'notes': ai_verification['notes']
+                    },
+                    'editable': True  # Allow user to modify
+                }
                 
-                # Create AnalysisResult
-                analysis_result = AnalysisResult.objects.create(
-                    document=document,
-                    user=document.user,
-                    analysis_type=analysis_type,
-                    analysis_name=parsed_result['analysis_name'],
-                    value=parsed_result['value'],
-                    unit=parsed_result['unit'],
-                    reference_range=parsed_result.get('reference_range', ''),
-                    test_date=extract_test_date(extracted_text),
-                    verification_status='verified' if ai_verification['verified'] else 'needs_review',
-                    ai_confidence_score=ai_verification['confidence'],
-                    ai_suggested_name=ai_verification['suggested_name'],
-                    ai_suggested_unit=ai_verification['suggested_unit'],
-                    ai_notes=ai_verification['notes'],
-                    raw_extracted_text=parsed_result.get('raw_text', '')
-                )
-                
-                # Add to user's analysis history if verified
-                if ai_verification['verified'] and analysis_type:
-                    UserAnalysisHistory.objects.create(
-                        user=document.user,
-                        analysis_type=analysis_type,
-                        analysis_result=analysis_result,
-                        value=parsed_result['value'],
-                        unit=ai_verification['suggested_unit'] or parsed_result['unit'],
-                        test_date=analysis_result.test_date or date.today(),
-                        is_within_range=check_if_within_range(
-                            parsed_result['value'], 
-                            analysis_type
-                        ) if analysis_type else None
-                    )
-                
-                analysis_results.append(
-                    AnalysisResultSerializer(analysis_result).data
-                )
+                analysis_results.append(result)
             
             # Update document status
             document.processing_status = 'completed'
@@ -352,3 +437,50 @@ def check_gemini_api(request):
         'api_key_configured': bool(getattr(settings, 'GEMINI_API_KEY', None)),
         'model_initialized': verifier.model is not None
     })
+
+
+@api_view(['GET', 'HEAD', 'OPTIONS'])
+@permission_classes([permissions.IsAuthenticated])
+def serve_document(request, document_id):
+    """
+    Serve uploaded document with proper headers for iframe embedding
+    """
+    # Handle OPTIONS request for CORS preflight
+    if request.method == 'OPTIONS':
+        response = Response()
+        return response
+    
+    try:
+        document = HealthDocument.objects.get(id=document_id, user=request.user)
+    except HealthDocument.DoesNotExist:
+        raise Http404("Document not found or access denied")
+    
+    file_path = document.file.path
+    
+    if not os.path.exists(file_path):
+        raise Http404("File not found")
+    
+    # Determine content type
+    content_type = 'application/pdf' if document.document_type == 'pdf' else 'image/jpeg'
+    
+    # For HEAD requests, return headers only
+    if request.method == 'HEAD':
+        response = Response()
+        response['Content-Type'] = content_type
+        response['Content-Length'] = os.path.getsize(file_path)
+        response['Content-Disposition'] = f'inline; filename="{document.original_filename}"'
+        
+        return response
+    
+    # Open file and return with proper headers
+    file_handle = open(file_path, 'rb')
+    response = FileResponse(file_handle, content_type=content_type)
+    
+    response['Content-Disposition'] = f'inline; filename="{document.original_filename}"'
+    
+    # Add additional security headers for better iframe support
+    response['Cross-Origin-Embedder-Policy'] = 'unsafe-none'
+    response['Cross-Origin-Opener-Policy'] = 'same-origin'
+    response['Cross-Origin-Resource-Policy'] = 'cross-origin'
+    
+    return response

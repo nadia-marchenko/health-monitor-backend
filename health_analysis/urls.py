@@ -4,6 +4,10 @@ from . import views
 urlpatterns = [
     # Document upload and processing
     path('upload/', views.upload_health_document, name='upload_health_document'),
+    path('save-analysis/', views.save_verified_analysis, name='save_verified_analysis'),
+    
+    # Document serving
+    path('document/<int:document_id>/', views.serve_document, name='serve_document'),
     
     # Analysis types and results
     path('types/', views.list_analysis_types, name='list_analysis_types'),
