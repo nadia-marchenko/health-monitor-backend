@@ -1,8 +1,9 @@
 import os
 import tempfile
 import logging
-from datetime import datetime, date
-from typing import List, Dict
+from datetime import datetime, date, timedelta
+from typing import List, Dict, Optional
+from decimal import Decimal
 
 from rest_framework import status, permissions
 from rest_framework.decorators import api_view, permission_classes, parser_classes
@@ -11,6 +12,7 @@ from rest_framework.response import Response
 from django.db import transaction
 from django.conf import settings
 from django.http import FileResponse, Http404
+from django.db.models import Q, Max
 
 from .models import AnalysisType, HealthDocument, AnalysisResult, UserAnalysisHistory
 from .serializers import (
@@ -18,7 +20,9 @@ from .serializers import (
     HealthDocumentSerializer,
     AnalysisResultSerializer,
     DocumentUploadSerializer,
-    UserAnalysisHistorySerializer
+    UserAnalysisHistorySerializer,
+    ManualAnalysisEntrySerializer,
+    AnalysisTypeSuggestionSerializer
 )
 from .utils import DocumentParser, GeminiVerifier, get_file_type
 
@@ -119,6 +123,9 @@ def save_verified_analysis(request):
                     unit=analysis_item['unit'],
                     reference_range=analysis_item.get('reference_range', ''),
                     test_date=analysis_item.get('test_date') or extract_test_date(document.extracted_text),
+                    entry_type='document',
+                    entry_source='ai_parsed',
+                    notes=analysis_item.get('notes', ''),
                     verification_status='verified',  # User verified
                     ai_confidence_score=analysis_item.get('ai_confidence_score', 1.0),
                     ai_suggested_name=analysis_item.get('ai_suggested_name', ''),
@@ -484,3 +491,493 @@ def serve_document(request, document_id):
     response['Cross-Origin-Resource-Policy'] = 'cross-origin'
     
     return response
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def add_manual_analysis(request):
+    """
+    Add analysis data manually without uploading a document
+    """
+    serializer = ManualAnalysisEntrySerializer(data=request.data)
+    
+    if not serializer.is_valid():
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    
+    try:
+        with transaction.atomic():
+            # Get validated data
+            data = serializer.validated_data
+            analysis_name = data['analysis_name']
+            value = data['value']
+            unit = data['unit']
+            reference_range = data.get('reference_range', '')
+            test_date = data.get('test_date') or date.today()
+            analysis_type_id = data.get('analysis_type_id')
+            notes = data.get('notes', '')
+            
+            # Find or create analysis type
+            analysis_type = None
+            if analysis_type_id:
+                try:
+                    analysis_type = AnalysisType.objects.get(id=analysis_type_id)
+                except AnalysisType.DoesNotExist:
+                    pass
+            
+            # If no analysis type provided, try to find a match
+            if not analysis_type:
+                analysis_type = find_matching_analysis_type(analysis_name)
+            
+            # Create a virtual document for manual entries
+            virtual_document = HealthDocument.objects.create(
+                user=request.user,
+                file=None,  # No file for manual entries
+                document_type='manual',
+                original_filename='Manual Entry',
+                file_size=0,
+                processing_status='completed',
+                ai_verification_status='completed',
+                extracted_text=f"Manual entry: {analysis_name} = {value} {unit}",
+                processed_at=datetime.now()
+            )
+            
+            # Create AnalysisResult
+            analysis_result = AnalysisResult.objects.create(
+                document=virtual_document,
+                user=request.user,
+                analysis_type=analysis_type,
+                analysis_name=analysis_name,
+                value=value,
+                unit=unit,
+                reference_range=reference_range,
+                test_date=test_date,
+                entry_type='manual',
+                entry_source='user_manual',
+                notes=notes,
+                verification_status='verified',  # Manual entries are considered verified
+                ai_confidence_score=1.0,  # Full confidence for manual entries
+                ai_suggested_name=analysis_name,
+                ai_suggested_unit=unit,
+                ai_notes=notes,
+                raw_extracted_text=f"Manual entry: {analysis_name} = {value} {unit}"
+            )
+            
+            # Add to user's analysis history
+            if analysis_type:
+                UserAnalysisHistory.objects.create(
+                    user=request.user,
+                    analysis_type=analysis_type,
+                    analysis_result=analysis_result,
+                    value=value,
+                    unit=unit,
+                    test_date=test_date,
+                    is_within_range=check_if_within_range(value, analysis_type),
+                    notes=notes
+                )
+            
+            # Prepare response
+            response_data = {
+                'message': 'Analysis data added successfully',
+                'analysis_result': AnalysisResultSerializer(analysis_result).data,
+                'analysis_type_matched': analysis_type is not None,
+                'analysis_type': AnalysisTypeSerializer(analysis_type).data if analysis_type else None
+            }
+            
+            return Response(response_data, status=status.HTTP_201_CREATED)
+    
+    except Exception as e:
+        logger.error(f"Error adding manual analysis: {e}")
+        return Response({
+            'error': 'Failed to add analysis data',
+            'details': str(e)
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['GET'])
+@permission_classes([permissions.IsAuthenticated])
+def suggest_analysis_types(request):
+    """
+    Get analysis type suggestions based on search query
+    """
+    query = request.GET.get('q', '').strip()
+    
+    if not query:
+        return Response({
+            'suggestions': [],
+            'message': 'Please provide a search query'
+        }, status=status.HTTP_400_BAD_REQUEST)
+    
+    try:
+        # Get all analysis types
+        all_types = AnalysisType.objects.all()
+        suggestions = []
+        
+        query_lower = query.lower()
+        
+        for analysis_type in all_types:
+            match_score = 0.0
+            
+            # Exact name match (highest priority)
+            if analysis_type.name.lower() == query_lower:
+                match_score = 1.0
+            # Partial name match
+            elif query_lower in analysis_type.name.lower():
+                match_score = 0.8
+            # Common names match
+            elif any(query_lower in common_name.lower() or common_name.lower() in query_lower 
+                    for common_name in analysis_type.common_names):
+                match_score = 0.6
+            # Description match
+            elif query_lower in analysis_type.description.lower():
+                match_score = 0.4
+            
+            if match_score > 0:
+                # Add match score to the object
+                analysis_type.match_score = match_score
+                suggestions.append(analysis_type)
+        
+        # Sort by match score (highest first)
+        suggestions.sort(key=lambda x: x.match_score, reverse=True)
+        
+        # Limit to top 10 suggestions
+        suggestions = suggestions[:10]
+        
+        serializer = AnalysisTypeSuggestionSerializer(suggestions, many=True)
+        
+        return Response({
+            'suggestions': serializer.data,
+            'query': query,
+            'total': len(suggestions)
+        })
+    
+    except Exception as e:
+        logger.error(f"Error getting analysis type suggestions: {e}")
+        return Response({
+            'error': 'Failed to get suggestions',
+            'details': str(e)
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+def calculate_trend_data(user, analysis_type_id: int) -> Optional[Dict]:
+    """
+    Calculate 6-month trend data for a specific analysis type
+    Returns trend information including percentage change and direction
+    """
+    try:
+        analysis_type = AnalysisType.objects.get(id=analysis_type_id)
+    except AnalysisType.DoesNotExist:
+        return None
+    
+    # Get the most recent result for this analysis type
+    current_result = AnalysisResult.objects.filter(
+        user=user,
+        analysis_type=analysis_type,
+        verification_status='verified'
+    ).order_by('-test_date', '-created_at').first()
+    
+    if not current_result:
+        return None
+    
+    # Calculate 6 months ago date
+    six_months_ago = current_result.test_date - timedelta(days=180) if current_result.test_date else date.today() - timedelta(days=180)
+    
+    # Find the closest result from approximately 6 months ago (within 30 days window)
+    previous_result = AnalysisResult.objects.filter(
+        user=user,
+        analysis_type=analysis_type,
+        verification_status='verified',
+        test_date__gte=six_months_ago - timedelta(days=30),
+        test_date__lte=six_months_ago + timedelta(days=30)
+    ).order_by('-test_date', '-created_at').first()
+    
+    # If no result in the 6-month window, try to find the closest older result
+    if not previous_result:
+        previous_result = AnalysisResult.objects.filter(
+            user=user,
+            analysis_type=analysis_type,
+            verification_status='verified',
+            test_date__lt=six_months_ago
+        ).order_by('-test_date', '-created_at').first()
+    
+    if not previous_result:
+        return {
+            'analysis_type_id': analysis_type_id,
+            'current_value': current_result.value,
+            'current_unit': current_result.unit,
+            'current_date': current_result.test_date.isoformat() if current_result.test_date else None,
+            'previous_value': None,
+            'previous_date': None,
+            'percentage_change': None,
+            'direction': 'insufficient_data',
+            'trend_period': '6_months',
+            'message': 'Insufficient historical data for trend calculation'
+        }
+    
+    # Calculate percentage change
+    if previous_result.value == 0:
+        percentage_change = 100.0 if current_result.value > 0 else 0.0
+    else:
+        percentage_change = ((current_result.value - previous_result.value) / previous_result.value) * 100
+    
+    # Determine direction
+    if abs(percentage_change) < 1.0:  # Less than 1% change
+        direction = 'stable'
+    elif percentage_change > 0:
+        direction = 'up'
+    else:
+        direction = 'down'
+    
+    return {
+        'analysis_type_id': analysis_type_id,
+        'current_value': current_result.value,
+        'current_unit': current_result.unit,
+        'current_date': current_result.test_date.isoformat() if current_result.test_date else None,
+        'previous_value': previous_result.value,
+        'previous_date': previous_result.test_date.isoformat() if previous_result.test_date else None,
+        'percentage_change': round(percentage_change, 2),
+        'direction': direction,
+        'trend_period': '6_months'
+    }
+
+
+@api_view(['GET'])
+@permission_classes([permissions.IsAuthenticated])
+def get_analysis_trend(request, analysis_type_id):
+    """
+    Get 6-month trend data for a specific analysis type
+    """
+    try:
+        trend_data = calculate_trend_data(request.user, analysis_type_id)
+        
+        if trend_data is None:
+            return Response({
+                'error': 'Analysis type not found or no data available',
+                'code': 'NO_DATA'
+            }, status=status.HTTP_404_NOT_FOUND)
+        
+        return Response(trend_data)
+    
+    except Exception as e:
+        logger.error(f"Error calculating trend for analysis type {analysis_type_id}: {e}")
+        return Response({
+            'error': 'Failed to calculate trend data',
+            'code': 'CALCULATION_ERROR',
+            'details': str(e)
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def add_manual_analysis_result(request):
+    """
+    Add manual analysis data entry
+    """
+    try:
+        # Validate required fields
+        required_fields = ['analysis_type_id', 'value', 'unit', 'test_date']
+        for field in required_fields:
+            if field not in request.data:
+                return Response({
+                    'error': f'Missing required field: {field}',
+                    'code': 'MISSING_FIELD'
+                }, status=status.HTTP_400_BAD_REQUEST)
+        
+        # Validate analysis_type_id
+        try:
+            analysis_type = AnalysisType.objects.get(id=request.data['analysis_type_id'])
+        except AnalysisType.DoesNotExist:
+            return Response({
+                'error': 'Invalid analysis_type_id',
+                'code': 'INVALID_ANALYSIS_TYPE'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        # Validate value
+        try:
+            value = float(request.data['value'])
+            if value < 0:
+                return Response({
+                    'error': 'Value cannot be negative',
+                    'code': 'INVALID_VALUE'
+                }, status=status.HTTP_400_BAD_REQUEST)
+        except (ValueError, TypeError):
+            return Response({
+                'error': 'Value must be a valid number',
+                'code': 'INVALID_VALUE'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        # Validate test_date
+        try:
+            test_date = datetime.strptime(request.data['test_date'], '%Y-%m-%d').date()
+            if test_date > date.today():
+                return Response({
+                    'error': 'Test date cannot be in the future',
+                    'code': 'INVALID_DATE'
+                }, status=status.HTTP_400_BAD_REQUEST)
+        except ValueError:
+            return Response({
+                'error': 'Invalid date format. Use YYYY-MM-DD',
+                'code': 'INVALID_DATE'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        with transaction.atomic():
+            # Create a virtual document for manual entries
+            virtual_document = HealthDocument.objects.create(
+                user=request.user,
+                file=None,
+                document_type='manual',
+                original_filename='Manual Entry',
+                file_size=0,
+                processing_status='completed',
+                ai_verification_status='completed',
+                extracted_text=f"Manual entry: {analysis_type.name} = {value} {request.data['unit']}",
+                processed_at=datetime.now()
+            )
+            
+            # Create AnalysisResult
+            analysis_result = AnalysisResult.objects.create(
+                document=virtual_document,
+                user=request.user,
+                analysis_type=analysis_type,
+                analysis_name=analysis_type.name,
+                value=value,
+                unit=request.data['unit'],
+                reference_range=f"{analysis_type.reference_range_min}-{analysis_type.reference_range_max} {analysis_type.standard_unit}" if analysis_type.reference_range_min and analysis_type.reference_range_max else '',
+                test_date=test_date,
+                entry_type='manual',
+                entry_source='user_manual',
+                notes=request.data.get('notes', ''),
+                verification_status='verified',
+                ai_confidence_score=1.0,
+                ai_suggested_name=analysis_type.name,
+                ai_suggested_unit=request.data['unit'],
+                ai_notes=request.data.get('notes', ''),
+                raw_extracted_text=f"Manual entry: {analysis_type.name} = {value} {request.data['unit']}"
+            )
+            
+            # Add to user's analysis history
+            UserAnalysisHistory.objects.create(
+                user=request.user,
+                analysis_type=analysis_type,
+                analysis_result=analysis_result,
+                value=value,
+                unit=request.data['unit'],
+                test_date=test_date,
+                is_within_range=check_if_within_range(value, analysis_type),
+                notes=request.data.get('notes', '')
+            )
+            
+            # Prepare response
+            response_data = {
+                'message': 'Data point added successfully',
+                'analysis_result': {
+                    'id': analysis_result.id,
+                    'analysis_name': analysis_result.analysis_name,
+                    'value': analysis_result.value,
+                    'unit': analysis_result.unit,
+                    'test_date': analysis_result.test_date.isoformat(),
+                    'verification_status': analysis_result.verification_status,
+                    'is_verified': analysis_result.is_verified,
+                    'needs_attention': analysis_result.needs_attention,
+                    'analysis_type_details': {
+                        'id': analysis_type.id,
+                        'name': analysis_type.name,
+                        'standard_unit': analysis_type.standard_unit,
+                        'reference_range_min': analysis_type.reference_range_min,
+                        'reference_range_max': analysis_type.reference_range_max
+                    },
+                    'created_at': analysis_result.created_at.isoformat()
+                }
+            }
+            
+            return Response(response_data, status=status.HTTP_201_CREATED)
+    
+    except Exception as e:
+        logger.error(f"Error adding manual analysis result: {e}")
+        return Response({
+            'error': 'Failed to add data point',
+            'code': 'SAVE_ERROR',
+            'details': str(e)
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['GET'])
+@permission_classes([permissions.IsAuthenticated])
+def get_latest_analysis_results(request):
+    """
+    Get only the most recent result for each analysis type
+    """
+    try:
+        # Get query parameters
+        limit = int(request.GET.get('limit', 50))
+        analysis_type_id = request.GET.get('analysis_type')
+        
+        # Build base query
+        queryset = AnalysisResult.objects.filter(
+            user=request.user,
+            verification_status='verified'
+        )
+        
+        # Filter by analysis type if specified
+        if analysis_type_id:
+            try:
+                analysis_type = AnalysisType.objects.get(id=analysis_type_id)
+                queryset = queryset.filter(analysis_type=analysis_type)
+            except AnalysisType.DoesNotExist:
+                return Response({
+                    'error': 'Analysis type not found',
+                    'code': 'INVALID_ANALYSIS_TYPE'
+                }, status=status.HTTP_404_NOT_FOUND)
+        
+        # Get the latest result for each analysis type
+        latest_results = []
+        seen_analysis_types = set()
+        
+        # Order by test_date desc, then created_at desc to get most recent
+        ordered_results = queryset.order_by('-test_date', '-created_at')
+        
+        for result in ordered_results:
+            if result.analysis_type and result.analysis_type.id not in seen_analysis_types:
+                latest_results.append(result)
+                seen_analysis_types.add(result.analysis_type.id)
+                
+                # Stop when we have enough results
+                if len(latest_results) >= limit:
+                    break
+        
+        # Serialize results
+        serialized_results = []
+        for result in latest_results:
+            serialized_result = {
+                'id': result.id,
+                'analysis_name': result.analysis_name,
+                'value': result.value,
+                'unit': result.unit,
+                'reference_range': result.reference_range,
+                'test_date': result.test_date.isoformat() if result.test_date else None,
+                'verification_status': result.verification_status,
+                'ai_confidence_score': result.ai_confidence_score,
+                'is_verified': result.is_verified,
+                'needs_attention': result.needs_attention,
+                'analysis_type_details': {
+                    'id': result.analysis_type.id,
+                    'name': result.analysis_type.name,
+                    'standard_unit': result.analysis_type.standard_unit,
+                    'reference_range_min': result.analysis_type.reference_range_min,
+                    'reference_range_max': result.analysis_type.reference_range_max
+                } if result.analysis_type else None,
+                'created_at': result.created_at.isoformat()
+            }
+            serialized_results.append(serialized_result)
+        
+        return Response({
+            'analysis_results': serialized_results,
+            'total': len(serialized_results)
+        })
+    
+    except Exception as e:
+        logger.error(f"Error getting latest analysis results: {e}")
+        return Response({
+            'error': 'Failed to get latest results',
+            'code': 'QUERY_ERROR',
+            'details': str(e)
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

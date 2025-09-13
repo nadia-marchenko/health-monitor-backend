@@ -37,6 +37,7 @@ class HealthDocument(models.Model):
     DOCUMENT_TYPES = [
         ('pdf', 'PDF Document'),
         ('image', 'Image'),
+        ('manual', 'Manual Entry'),
     ]
 
     PROCESSING_STATUS = [
@@ -49,7 +50,10 @@ class HealthDocument(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='health_documents')
     file = models.FileField(
         upload_to=upload_to,
-        validators=[FileExtensionValidator(allowed_extensions=['pdf', 'jpg', 'jpeg', 'png', 'tiff', 'bmp'])]
+        validators=[FileExtensionValidator(allowed_extensions=['pdf', 'jpg', 'jpeg', 'png', 'tiff', 'bmp'])],
+        null=True,
+        blank=True,
+        help_text="File for uploaded documents (null for manual entries)"
     )
     document_type = models.CharField(max_length=10, choices=DOCUMENT_TYPES)
     original_filename = models.CharField(max_length=255)
@@ -78,6 +82,11 @@ class AnalysisResult(models.Model):
         ('rejected', 'Rejected'),
     ]
 
+    ENTRY_TYPE = [
+        ('document', 'Document Parsed'),
+        ('manual', 'Manual Entry'),
+    ]
+
     document = models.ForeignKey(HealthDocument, on_delete=models.CASCADE, related_name='analysis_results')
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='analysis_results')
     analysis_type = models.ForeignKey(AnalysisType, on_delete=models.CASCADE, null=True, blank=True)
@@ -88,6 +97,11 @@ class AnalysisResult(models.Model):
     unit = models.CharField(max_length=50)
     reference_range = models.CharField(max_length=100, blank=True)
     test_date = models.DateField(null=True, blank=True)
+    
+    # Entry tracking
+    entry_type = models.CharField(max_length=10, choices=ENTRY_TYPE, default='document')
+    entry_source = models.CharField(max_length=100, blank=True, help_text="Source of the data entry (e.g., 'user_manual', 'ai_parsed')")
+    notes = models.TextField(blank=True, help_text="Additional notes for manual entries")
     
     # AI verification
     verification_status = models.CharField(max_length=20, choices=VERIFICATION_STATUS, default='pending')

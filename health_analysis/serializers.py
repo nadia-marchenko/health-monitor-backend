@@ -52,12 +52,14 @@ class AnalysisResultSerializer(serializers.ModelSerializer):
             'test_date', 'verification_status', 'ai_confidence_score',
             'ai_suggested_name', 'ai_suggested_unit', 'ai_notes',
             'is_verified', 'needs_attention', 'analysis_type_details',
-            'document_details', 'created_at', 'updated_at'
+            'document_details', 'entry_type', 'entry_source', 'notes',
+            'created_at', 'updated_at'
         ]
         read_only_fields = [
             'id', 'verification_status', 'ai_confidence_score',
             'ai_suggested_name', 'ai_suggested_unit', 'ai_notes',
-            'is_verified', 'needs_attention', 'created_at', 'updated_at'
+            'is_verified', 'needs_attention', 'entry_type', 'entry_source',
+            'created_at', 'updated_at'
         ]
 
     def get_document_details(self, obj):
@@ -123,3 +125,40 @@ class UserAnalysisHistorySerializer(serializers.ModelSerializer):
             'verification_status': obj.analysis_result.verification_status,
             'ai_confidence_score': obj.analysis_result.ai_confidence_score
         }
+
+
+class ManualAnalysisEntrySerializer(serializers.Serializer):
+    """Serializer for manual analysis data entry"""
+    analysis_name = serializers.CharField(max_length=200, help_text="Name of the analysis")
+    value = serializers.FloatField(help_text="Numeric value of the analysis")
+    unit = serializers.CharField(max_length=50, help_text="Unit of measurement")
+    reference_range = serializers.CharField(max_length=100, required=False, allow_blank=True, help_text="Normal range (optional)")
+    test_date = serializers.DateField(required=False, help_text="Date of the test (defaults to today)")
+    analysis_type_id = serializers.IntegerField(required=False, allow_null=True, help_text="ID of existing analysis type (optional)")
+    notes = serializers.CharField(required=False, allow_blank=True, help_text="Additional notes (optional)")
+
+    def validate_analysis_type_id(self, value):
+        if value is not None:
+            try:
+                AnalysisType.objects.get(id=value)
+            except AnalysisType.DoesNotExist:
+                raise serializers.ValidationError("Analysis type not found")
+        return value
+
+    def validate_value(self, value):
+        if value < 0:
+            raise serializers.ValidationError("Value cannot be negative")
+        return value
+
+
+class AnalysisTypeSuggestionSerializer(serializers.ModelSerializer):
+    """Serializer for analysis type suggestions"""
+    match_score = serializers.FloatField(read_only=True, help_text="Relevance score (0.0-1.0)")
+    
+    class Meta:
+        model = AnalysisType
+        fields = [
+            'id', 'name', 'common_names', 'standard_unit', 
+            'reference_range_min', 'reference_range_max', 
+            'description', 'match_score'
+        ]
