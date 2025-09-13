@@ -264,6 +264,7 @@ MEDIA_ROOT = BASE_DIR / 'media'
 
 # Health Analysis Configuration
 GEMINI_API_KEY = config('GEMINI_API_KEY', default='')
+HEALTH_PARSING_DEBUG = True  # Enable debug logging for document parsing
 
 # File upload settings
 FILE_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024  # 10MB
