@@ -1,0 +1,8 @@
+Welcome, {{ user.first_name }}!
+
+Thanks for creating your account at {{ site_name }}.
+
+Get started here: {{ frontend_url }}
+
+If you didn’t create this account, you can ignore this email.
+

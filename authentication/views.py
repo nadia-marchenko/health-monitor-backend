@@ -7,6 +7,8 @@ from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from django.contrib.auth import logout
 from django.conf import settings
 from django.middleware.csrf import get_token
+from django.core.mail import EmailMultiAlternatives
+from django.template.loader import render_to_string
 from .serializers import (
     UserRegistrationSerializer, 
     UserLoginSerializer, 
@@ -56,6 +58,28 @@ def register(request):
         access_token = str(refresh.access_token)
         refresh_token = str(refresh)
         
+        # Send welcome email (best-effort, non-blocking of response)
+        try:
+            context = {
+                'user': user,
+                'site_name': settings.SITE_NAME,
+                'frontend_url': settings.FRONTEND_URL,
+            }
+            subject = f"Welcome to {settings.SITE_NAME}, {user.first_name}!"
+            text_body = render_to_string('emails/welcome.txt', context)
+            html_body = render_to_string('emails/welcome.html', context)
+            msg = EmailMultiAlternatives(
+                subject=subject,
+                body=text_body,
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                to=[user.email],
+            )
+            msg.attach_alternative(html_body, "text/html")
+            msg.send(fail_silently=True)
+        except Exception:
+            # Do not fail registration if email sending fails
+            pass
+
         # Prepare response
         response_data = {
             'message': 'User registered successfully',
