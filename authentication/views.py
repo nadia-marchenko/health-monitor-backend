@@ -11,7 +11,8 @@ from .serializers import (
     UserRegistrationSerializer, 
     UserLoginSerializer, 
     UserSerializer,
-    PasswordChangeSerializer
+    PasswordChangeSerializer,
+    DeleteAccountSerializer
 )
 from .models import User
 
@@ -165,6 +166,45 @@ def change_password(request):
         }, status=status.HTTP_200_OK)
     
     return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST', 'DELETE'])
+@permission_classes([permissions.IsAuthenticated])
+def delete_account(request):
+    """Delete the authenticated user's account"""
+    serializer = DeleteAccountSerializer(data=request.data or {}, context={'request': request})
+    if request.method == 'POST':
+        # Validate password when provided via POST
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    else:
+        # For DELETE method, attempt to validate if body provided; ignore if no body
+        serializer.is_valid(raise_exception=False)
+
+    user = request.user
+
+    # Blacklist refresh token if present
+    try:
+        refresh_token = request.COOKIES.get(settings.JWT_AUTH_REFRESH_COOKIE)
+        if refresh_token:
+            token = RefreshToken(refresh_token)
+            token.blacklist()
+    except Exception:
+        pass
+
+    # Delete user account
+    user_id = user.id
+    user.delete()
+
+    response = Response({
+        'message': 'Account deleted successfully',
+        'user_id': user_id
+    }, status=status.HTTP_200_OK)
+
+    # Clear cookies
+    clear_jwt_cookies(response)
+
+    return response
 
 
 class CustomTokenRefreshView(TokenRefreshView):

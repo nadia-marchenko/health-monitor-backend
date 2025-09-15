@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import AnalysisType, HealthDocument, AnalysisResult, UserAnalysisHistory
+from .models import AnalysisType, HealthDocument, AnalysisResult, UserAnalysisHistory, UserFavoriteAnalysisType
 
 
 class AnalysisTypeSerializer(serializers.ModelSerializer):
@@ -44,6 +44,7 @@ class AnalysisResultSerializer(serializers.ModelSerializer):
     """Serializer for analysis results"""
     analysis_type_details = AnalysisTypeSerializer(source='analysis_type', read_only=True)
     document_details = serializers.SerializerMethodField()
+    is_favorite = serializers.SerializerMethodField()
     
     class Meta:
         model = AnalysisResult
@@ -51,7 +52,7 @@ class AnalysisResultSerializer(serializers.ModelSerializer):
             'id', 'analysis_name', 'value', 'unit', 'reference_range',
             'test_date', 'verification_status', 'ai_confidence_score',
             'ai_suggested_name', 'ai_suggested_unit', 'ai_notes',
-            'is_verified', 'needs_attention', 'analysis_type_details',
+            'is_verified', 'needs_attention', 'analysis_type_details', 'is_favorite',
             'document_details', 'entry_type', 'entry_source', 'notes',
             'created_at', 'updated_at'
         ]
@@ -68,6 +69,15 @@ class AnalysisResultSerializer(serializers.ModelSerializer):
             'original_filename': obj.document.original_filename,
             'uploaded_at': obj.document.uploaded_at
         }
+
+    def get_is_favorite(self, obj):
+        request = self.context.get('request')
+        if not request or not obj.analysis_type:
+            return False
+        return UserFavoriteAnalysisType.objects.filter(
+            user=request.user,
+            analysis_type=obj.analysis_type
+        ).exists()
 
 
 class DocumentUploadSerializer(serializers.ModelSerializer):
@@ -129,7 +139,7 @@ class UserAnalysisHistorySerializer(serializers.ModelSerializer):
 
 class ManualAnalysisEntrySerializer(serializers.Serializer):
     """Serializer for manual analysis data entry"""
-    analysis_name = serializers.CharField(max_length=200, help_text="Name of the analysis")
+    analysis_name = serializers.CharField(max_length=200, required=False, allow_blank=True, help_text="Name of the analysis (optional)")
     value = serializers.FloatField(help_text="Numeric value of the analysis")
     unit = serializers.CharField(max_length=50, help_text="Unit of measurement")
     reference_range = serializers.CharField(max_length=100, required=False, allow_blank=True, help_text="Normal range (optional)")

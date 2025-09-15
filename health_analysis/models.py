@@ -149,3 +149,17 @@ class UserAnalysisHistory(models.Model):
 
     def __str__(self):
         return f"{self.user.email} - {self.analysis_type.name} on {self.test_date}"
+
+
+class UserFavoriteAnalysisType(models.Model):
+    """User's favorite analysis types for quick access in lists"""
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='favorite_analysis_types')
+    analysis_type = models.ForeignKey(AnalysisType, on_delete=models.CASCADE, related_name='favorited_by')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ['user', 'analysis_type']
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.user.email} -> {self.analysis_type.name}"

@@ -14,7 +14,7 @@ from django.conf import settings
 from django.http import FileResponse, Http404
 from django.db.models import Q, Max
 
-from .models import AnalysisType, HealthDocument, AnalysisResult, UserAnalysisHistory
+from .models import AnalysisType, HealthDocument, AnalysisResult, UserAnalysisHistory, UserFavoriteAnalysisType
 from .serializers import (
     AnalysisTypeSerializer,
     HealthDocumentSerializer,
@@ -27,6 +27,43 @@ from .serializers import (
 from .utils import DocumentParser, GeminiVerifier, get_file_type
 
 logger = logging.getLogger(__name__)
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def add_favorite_analysis_type(request):
+    """Mark an analysis type as favorite for the current user"""
+    analysis_type_id = request.data.get('analysis_type_id')
+    if not analysis_type_id:
+        return Response({'error': 'analysis_type_id is required'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        analysis_type = AnalysisType.objects.get(id=analysis_type_id)
+        UserFavoriteAnalysisType.objects.get_or_create(user=request.user, analysis_type=analysis_type)
+        return Response({'message': 'Added to favorites', 'analysis_type_id': analysis_type_id})
+    except AnalysisType.DoesNotExist:
+        return Response({'error': 'Analysis type not found'}, status=status.HTTP_404_NOT_FOUND)
+
+
+@api_view(['DELETE'])
+@permission_classes([permissions.IsAuthenticated])
+def remove_favorite_analysis_type(request, analysis_type_id):
+    """Remove an analysis type from user favorites"""
+    deleted, _ = UserFavoriteAnalysisType.objects.filter(user=request.user, analysis_type_id=analysis_type_id).delete()
+    if deleted:
+        return Response({'message': 'Removed from favorites', 'analysis_type_id': analysis_type_id})
+    return Response({'error': 'Favorite not found'}, status=status.HTTP_404_NOT_FOUND)
+
+
+@api_view(['GET'])
+@permission_classes([permissions.IsAuthenticated])
+def list_favorite_analysis_types(request):
+    """List user's favorite analysis types"""
+    favorites = UserFavoriteAnalysisType.objects.filter(user=request.user).select_related('analysis_type')
+    data = [
+        {
+            'analysis_type': AnalysisTypeSerializer(f.analysis_type).data,
+            'created_at': f.created_at
+        } for f in favorites
+    ]
+    return Response({'favorites': data, 'total': len(data)})
 
 
 @api_view(['POST'])
@@ -352,6 +389,7 @@ def list_user_analyses(request):
     analysis_type_id = request.GET.get('analysis_type')
     status_filter = request.GET.get('status')  # verified, needs_review, pending
     limit = int(request.GET.get('limit', 50))
+    favorites_only = request.GET.get('favorites_only') in ['1', 'true', 'True']
     
     # Build query
     queryset = AnalysisResult.objects.filter(user=request.user)
@@ -362,10 +400,19 @@ def list_user_analyses(request):
     if status_filter:
         queryset = queryset.filter(verification_status=status_filter)
     
-    # Limit results
-    queryset = queryset.order_by('-created_at')[:limit]
+    # Filter favorites only if requested
+    if favorites_only:
+        favorite_type_ids = UserFavoriteAnalysisType.objects.filter(user=request.user).values_list('analysis_type_id', flat=True)
+        queryset = queryset.filter(analysis_type_id__in=list(favorite_type_ids))
+
+    # Order by favorites first, then by created_at desc
+    favorite_type_ids = list(UserFavoriteAnalysisType.objects.filter(user=request.user).values_list('analysis_type_id', flat=True))
+    queryset = queryset.order_by('-created_at')
+    results = list(queryset[:limit])
+    # Stable sort: favorites first
+    results.sort(key=lambda r: (0 if (r.analysis_type_id in favorite_type_ids) else 1, ),)
     
-    serializer = AnalysisResultSerializer(queryset, many=True)
+    serializer = AnalysisResultSerializer(results, many=True, context={'request': request})
     
     return Response({
         'analysis_results': serializer.data,
@@ -373,7 +420,8 @@ def list_user_analyses(request):
         'filters': {
             'analysis_type': analysis_type_id,
             'status': status_filter,
-            'limit': limit
+            'limit': limit,
+            'favorites_only': favorites_only
         }
     })
 
@@ -508,7 +556,7 @@ def add_manual_analysis(request):
         with transaction.atomic():
             # Get validated data
             data = serializer.validated_data
-            analysis_name = data['analysis_name']
+            analysis_name = data.get('analysis_name', '')
             value = data['value']
             unit = data['unit']
             reference_range = data.get('reference_range', '')
@@ -524,9 +572,13 @@ def add_manual_analysis(request):
                 except AnalysisType.DoesNotExist:
                     pass
             
-            # If no analysis type provided, try to find a match
-            if not analysis_type:
+            # If no analysis type provided, try to find a match using analysis_name
+            if not analysis_type and analysis_name:
                 analysis_type = find_matching_analysis_type(analysis_name)
+            
+            # If still no analysis type and no analysis_name, use a default name
+            if not analysis_name:
+                analysis_name = f"Manual Entry - {value} {unit}"
             
             # Create a virtual document for manual entries
             virtual_document = HealthDocument.objects.create(
@@ -910,6 +962,7 @@ def get_latest_analysis_results(request):
         # Get query parameters
         limit = int(request.GET.get('limit', 50))
         analysis_type_id = request.GET.get('analysis_type')
+        favorites_only = request.GET.get('favorites_only') in ['1', 'true', 'True']
         
         # Build base query
         queryset = AnalysisResult.objects.filter(
@@ -927,6 +980,11 @@ def get_latest_analysis_results(request):
                     'error': 'Analysis type not found',
                     'code': 'INVALID_ANALYSIS_TYPE'
                 }, status=status.HTTP_404_NOT_FOUND)
+
+        # Favorites filter
+        favorite_type_ids = list(UserFavoriteAnalysisType.objects.filter(user=request.user).values_list('analysis_type_id', flat=True))
+        if favorites_only:
+            queryset = queryset.filter(analysis_type_id__in=favorite_type_ids)
         
         # Get the latest result for each analysis type
         latest_results = []
@@ -944,6 +1002,9 @@ def get_latest_analysis_results(request):
                 if len(latest_results) >= limit:
                     break
         
+        # Sort favorites first by stable sort
+        latest_results.sort(key=lambda r: (0 if (r.analysis_type_id in favorite_type_ids) else 1, ))
+
         # Serialize results
         serialized_results = []
         for result in latest_results:
@@ -958,6 +1019,7 @@ def get_latest_analysis_results(request):
                 'ai_confidence_score': result.ai_confidence_score,
                 'is_verified': result.is_verified,
                 'needs_attention': result.needs_attention,
+                'is_favorite': result.analysis_type_id in favorite_type_ids,
                 'analysis_type_details': {
                     'id': result.analysis_type.id,
                     'name': result.analysis_type.name,
@@ -971,7 +1033,12 @@ def get_latest_analysis_results(request):
         
         return Response({
             'analysis_results': serialized_results,
-            'total': len(serialized_results)
+            'total': len(serialized_results),
+            'filters': {
+                'limit': limit,
+                'analysis_type': analysis_type_id,
+                'favorites_only': favorites_only
+            }
         })
     
     except Exception as e:

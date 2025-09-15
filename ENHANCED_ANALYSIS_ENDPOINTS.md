@@ -114,7 +114,7 @@ curl -X POST \
      http://localhost:8000/api/health-analysis/analysis-results/manual/
 ```
 
-### 3. Latest Results Only
+### 3. Latest Results Only (with Favorites)
 
 **Endpoint:** `GET /api/health-analysis/results/latest/`
 
@@ -125,6 +125,7 @@ curl -X POST \
 **Query Parameters:**
 - `limit`: Number of results to return (optional, default: 50)
 - `analysis_type`: Filter by specific analysis type ID (optional)
+- `favorites_only`: If `1` or `true`, return only favorite analysis types (optional)
 
 **Response Format:**
 ```json
@@ -141,6 +142,7 @@ curl -X POST \
       "ai_confidence_score": 0.95,
       "is_verified": true,
       "needs_attention": false,
+      "is_favorite": true,
       "analysis_type_details": {
         "id": 1,
         "name": "Total Cholesterol",
@@ -151,7 +153,12 @@ curl -X POST \
       "created_at": "2024-01-15T10:30:00Z"
     }
   ],
-  "total": 1
+  "total": 1,
+  "filters": {
+    "limit": 50,
+    "analysis_type": null,
+    "favorites_only": false
+  }
 }
 ```
 
@@ -168,6 +175,10 @@ curl -H "Authorization: Bearer YOUR_JWT_TOKEN" \
 # Get latest result for specific analysis type
 curl -H "Authorization: Bearer YOUR_JWT_TOKEN" \
      "http://localhost:8000/api/health-analysis/results/latest/?analysis_type=1"
+
+# Get only favorites (sorted favorites first by default)
+curl -H "Authorization: Bearer YOUR_JWT_TOKEN" \
+     "http://localhost:8000/api/health-analysis/results/latest/?favorites_only=1"
 ```
 
 ## Database Schema Updates

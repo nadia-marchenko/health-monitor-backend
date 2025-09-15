@@ -88,3 +88,17 @@ class PasswordChangeSerializer(serializers.Serializer):
         user.set_password(self.validated_data['new_password'])
         user.save()
         return user
+
+
+class DeleteAccountSerializer(serializers.Serializer):
+    """Serializer for account deletion validation"""
+    password = serializers.CharField(write_only=True, required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        user = self.context['request'].user
+        # If the user has a usable password, require correct password
+        if user.has_usable_password():
+            password = attrs.get('password')
+            if not password or not user.check_password(password):
+                raise serializers.ValidationError('Password is incorrect')
+        return attrs

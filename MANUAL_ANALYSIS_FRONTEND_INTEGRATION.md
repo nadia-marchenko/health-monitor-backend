@@ -28,8 +28,16 @@ This guide describes how to implement the frontend interface for manually adding
 }
 ```
 
+#### Minimal Request Body (analysis_name optional)
+```json
+{
+  "value": 45.2,
+  "unit": "ng/mL"
+}
+```
+
 #### Field Descriptions
-- **`analysis_name`** (required): Name of the analysis (e.g., "Vitamin D", "Cholesterol")
+- **`analysis_name`** (optional): Name of the analysis (e.g., "Vitamin D", "Cholesterol"). If not provided, a default name will be generated.
 - **`value`** (required): Numeric value of the analysis
 - **`unit`** (required): Unit of measurement (e.g., "ng/mL", "mg/dL", "mmol/L")
 - **`reference_range`** (optional): Normal range for the analysis
@@ -551,3 +559,45 @@ button[type="submit"]:hover {
 - The system attempts to match manual entries with existing analysis types
 - Manual entries are included in the user's analysis history for trend tracking
 - The same data structure is used for both document-parsed and manual entries
+
+## Latest Results and Favorites (Frontend)
+
+Each latest result includes `is_favorite` and is ordered with favorites first.
+
+Key endpoints:
+- `GET /api/health-analysis/results/latest/?limit=50` — latest per type with `is_favorite`
+- `GET /api/health-analysis/results/latest/?favorites_only=1` — only favorites
+- `GET /api/health-analysis/favorites/` — list favorites
+- `POST /api/health-analysis/favorites/add/` — body `{ "analysis_type_id": number }`
+- `DELETE /api/health-analysis/favorites/{analysis_type_id}/remove/`
+
+Example React snippet for toggling favorite:
+```tsx
+function FavoriteToggle({ analysisTypeId, initialFavorite }) {
+  const [isFavorite, setIsFavorite] = React.useState(initialFavorite);
+  const token = localStorage.getItem('authToken');
+
+  const toggle = async () => {
+    const url = isFavorite
+      ? `/api/health-analysis/favorites/${analysisTypeId}/remove/`
+      : `/api/health-analysis/favorites/add/`;
+    const method = isFavorite ? 'DELETE' : 'POST';
+    const body = isFavorite ? undefined : JSON.stringify({ analysis_type_id: analysisTypeId });
+    const res = await fetch(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body,
+    });
+    if (res.ok) setIsFavorite(!isFavorite);
+  };
+
+  return (
+    <button onClick={toggle} aria-pressed={isFavorite}>
+      {isFavorite ? '★' : '☆'}
+    </button>
+  );
+}
+```

@@ -14,6 +14,10 @@ urlpatterns = [
     path('analysis-results/<int:analysis_type_id>/trend/', views.get_analysis_trend, name='get_analysis_trend'),
     path('analysis-results/manual/', views.add_manual_analysis_result, name='add_manual_analysis_result'),
     path('results/latest/', views.get_latest_analysis_results, name='get_latest_analysis_results'),
+    # Favorites
+    path('favorites/', views.list_favorite_analysis_types, name='list_favorite_analysis_types'),
+    path('favorites/add/', views.add_favorite_analysis_type, name='add_favorite_analysis_type'),
+    path('favorites/<int:analysis_type_id>/remove/', views.remove_favorite_analysis_type, name='remove_favorite_analysis_type'),
     
     # Document serving
     path('document/<int:document_id>/', views.serve_document, name='serve_document'),
