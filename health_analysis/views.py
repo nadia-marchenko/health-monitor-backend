@@ -13,6 +13,7 @@ from django.db import transaction
 from django.conf import settings
 from django.http import FileResponse, Http404
 from django.db.models import Q, Max
+from django.shortcuts import get_object_or_404
 
 from .models import AnalysisType, HealthDocument, AnalysisResult, UserAnalysisHistory, UserFavoriteAnalysisType
 from .serializers import (
@@ -105,6 +106,134 @@ def upload_health_document(request):
             'details': str(e)
         }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
+
+@api_view(['GET', 'PATCH', 'DELETE'])
+@permission_classes([permissions.IsAuthenticated])
+def analysis_result_detail(request, result_id):
+    """
+    Retrieve, update, or delete a single AnalysisResult owned by the current user
+    """
+    # Ensure the object belongs to the requesting user
+    analysis_result = get_object_or_404(AnalysisResult, id=result_id, user=request.user)
+
+    if request.method == 'GET':
+        serializer = AnalysisResultSerializer(analysis_result, context={'request': request})
+        return Response(serializer.data)
+
+    if request.method == 'PATCH':
+        try:
+            updated_fields = []
+
+            # Validate and apply updates
+            if 'analysis_name' in request.data:
+                analysis_result.analysis_name = request.data.get('analysis_name') or analysis_result.analysis_name
+                updated_fields.append('analysis_name')
+
+            if 'analysis_type_id' in request.data:
+                analysis_type_id = request.data.get('analysis_type_id')
+                if analysis_type_id is None or analysis_type_id == '':
+                    analysis_result.analysis_type = None
+                else:
+                    try:
+                        analysis_type = AnalysisType.objects.get(id=int(analysis_type_id))
+                        analysis_result.analysis_type = analysis_type
+                    except (AnalysisType.DoesNotExist, ValueError):
+                        return Response({'error': 'Invalid analysis_type_id'}, status=status.HTTP_400_BAD_REQUEST)
+                updated_fields.append('analysis_type')
+
+            value_changed = False
+            unit_changed = False
+            date_changed = False
+
+            if 'value' in request.data:
+                try:
+                    value = float(request.data.get('value'))
+                    if value < 0:
+                        return Response({'error': 'Value cannot be negative'}, status=status.HTTP_400_BAD_REQUEST)
+                    analysis_result.value = value
+                    value_changed = True
+                    updated_fields.append('value')
+                except (TypeError, ValueError):
+                    return Response({'error': 'Value must be a number'}, status=status.HTTP_400_BAD_REQUEST)
+
+            if 'unit' in request.data:
+                analysis_result.unit = request.data.get('unit') or analysis_result.unit
+                unit_changed = True
+                updated_fields.append('unit')
+
+            if 'reference_range' in request.data:
+                analysis_result.reference_range = request.data.get('reference_range') or ''
+                updated_fields.append('reference_range')
+
+            if 'test_date' in request.data:
+                raw_date = request.data.get('test_date')
+                if raw_date in [None, '', 'null']:
+                    analysis_result.test_date = None
+                else:
+                    try:
+                        parsed_date = datetime.strptime(raw_date, '%Y-%m-%d').date()
+                        if parsed_date > date.today():
+                            return Response({'error': 'Test date cannot be in the future'}, status=status.HTTP_400_BAD_REQUEST)
+                        analysis_result.test_date = parsed_date
+                    except ValueError:
+                        return Response({'error': 'Invalid date format. Use YYYY-MM-DD'}, status=status.HTTP_400_BAD_REQUEST)
+                date_changed = True
+                updated_fields.append('test_date')
+
+            if 'notes' in request.data:
+                analysis_result.notes = request.data.get('notes') or ''
+                updated_fields.append('notes')
+
+            # Persist changes
+            analysis_result.save(update_fields=['updated_at'] + list(set(updated_fields)))
+
+            # Sync UserAnalysisHistory if relevant fields changed
+            if value_changed or unit_changed or date_changed or ('analysis_type_id' in request.data):
+                related_histories = UserAnalysisHistory.objects.filter(user=request.user, analysis_result=analysis_result)
+                for history in related_histories:
+                    if value_changed:
+                        history.value = analysis_result.value
+                    if unit_changed:
+                        history.unit = analysis_result.unit
+                    if date_changed:
+                        history.test_date = analysis_result.test_date or history.test_date
+                    # Recompute within-range if analysis_type present
+                    if analysis_result.analysis_type:
+                        history.is_within_range = check_if_within_range(analysis_result.value, analysis_result.analysis_type)
+                    history.notes = analysis_result.notes
+                    history.save()
+
+            serializer = AnalysisResultSerializer(analysis_result, context={'request': request})
+            return Response(serializer.data)
+        except Exception as e:
+            logger.error(f"Error updating analysis result {result_id}: {e}")
+            return Response({'error': 'Failed to update analysis result', 'details': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    # DELETE
+    try:
+        # Keep reference to document for potential cleanup
+        related_document = analysis_result.document
+        entry_type = analysis_result.entry_type
+
+        analysis_result.delete()
+
+        # If this was a manual entry and document is now orphaned, remove it
+        removed_orphan_document = False
+        try:
+            if entry_type == 'manual' and related_document and related_document.analysis_results.count() == 0:
+                related_document.delete()
+                removed_orphan_document = True
+        except Exception:
+            pass
+
+        return Response({
+            'message': 'ok',
+            'deleted_id': result_id,
+            'removed_orphan_document': removed_orphan_document
+        }, status=status.HTTP_200_OK)
+    except Exception as e:
+        logger.error(f"Error deleting analysis result {result_id}: {e}")
+        return Response({'error': 'Failed to delete analysis result', 'details': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 @api_view(['POST'])
 @permission_classes([permissions.IsAuthenticated])
