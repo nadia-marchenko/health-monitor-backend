@@ -126,6 +126,8 @@ curl -X POST \
 - `limit`: Number of results to return (optional, default: 50)
 - `analysis_type`: Filter by specific analysis type ID (optional)
 - `favorites_only`: If `1` or `true`, return only favorite analysis types (optional)
+- `sort_by`: Sort by `test_date` or `created_at` (optional, default: `test_date`)
+- `sort_order`: Sort order `asc` or `desc` (optional, default: `desc`)
 
 **Response Format:**
 ```json
@@ -157,7 +159,9 @@ curl -X POST \
   "filters": {
     "limit": 50,
     "analysis_type": null,
-    "favorites_only": false
+    "favorites_only": false,
+    "sort_by": "test_date",
+    "sort_order": "desc"
   }
 }
 ```
@@ -179,6 +183,18 @@ curl -H "Authorization: Bearer YOUR_JWT_TOKEN" \
 # Get only favorites (sorted favorites first by default)
 curl -H "Authorization: Bearer YOUR_JWT_TOKEN" \
      "http://localhost:8000/api/health-analysis/results/latest/?favorites_only=1"
+
+# Sort by test_date in ascending order (oldest first)
+curl -H "Authorization: Bearer YOUR_JWT_TOKEN" \
+     "http://localhost:8000/api/health-analysis/results/latest/?sort_by=test_date&sort_order=asc"
+
+# Sort by created_at in descending order (newest entries first)
+curl -H "Authorization: Bearer YOUR_JWT_TOKEN" \
+     "http://localhost:8000/api/health-analysis/results/latest/?sort_by=created_at&sort_order=desc"
+
+# Combine sorting with other filters
+curl -H "Authorization: Bearer YOUR_JWT_TOKEN" \
+     "http://localhost:8000/api/health-analysis/results/latest/?limit=10&sort_by=test_date&sort_order=asc&favorites_only=1"
 ```
 
 ## Database Schema Updates

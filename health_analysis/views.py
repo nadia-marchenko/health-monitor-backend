@@ -1086,12 +1086,36 @@ def add_manual_analysis_result(request):
 def get_latest_analysis_results(request):
     """
     Get only the most recent result for each analysis type
+    
+    Query Parameters:
+    - limit: Number of results to return (default: 50)
+    - analysis_type: Filter by specific analysis type ID (optional)
+    - favorites_only: If '1' or 'true', return only favorite analysis types (optional)
+    - sort_by: Sort by 'test_date' or 'created_at' (default: 'test_date')
+    - sort_order: Sort order 'asc' or 'desc' (default: 'desc')
     """
     try:
         # Get query parameters
         limit = int(request.GET.get('limit', 50))
         analysis_type_id = request.GET.get('analysis_type')
         favorites_only = request.GET.get('favorites_only') in ['1', 'true', 'True']
+        
+        # Sorting parameters
+        sort_by = request.GET.get('sort_by', 'test_date')  # 'test_date' or 'created_at'
+        sort_order = request.GET.get('sort_order', 'desc')  # 'asc' or 'desc'
+        
+        # Validate sorting parameters
+        if sort_by not in ['test_date', 'created_at']:
+            return Response({
+                'error': 'Invalid sort_by parameter. Must be "test_date" or "created_at"',
+                'code': 'INVALID_SORT_BY'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        if sort_order not in ['asc', 'desc']:
+            return Response({
+                'error': 'Invalid sort_order parameter. Must be "asc" or "desc"',
+                'code': 'INVALID_SORT_ORDER'
+            }, status=status.HTTP_400_BAD_REQUEST)
         
         # Build base query
         queryset = AnalysisResult.objects.filter(
@@ -1119,8 +1143,18 @@ def get_latest_analysis_results(request):
         latest_results = []
         seen_analysis_types = set()
         
-        # Order by test_date desc, then created_at desc to get most recent
-        ordered_results = queryset.order_by('-test_date', '-created_at')
+        # Build order_by clause based on user parameters
+        order_prefix = '-' if sort_order == 'desc' else ''
+        primary_sort = f"{order_prefix}{sort_by}"
+        
+        # Secondary sort: if sorting by test_date, also sort by created_at; if sorting by created_at, also sort by test_date
+        if sort_by == 'test_date':
+            secondary_sort = f"{order_prefix}created_at"
+        else:  # sort_by == 'created_at'
+            secondary_sort = f"{order_prefix}test_date"
+        
+        # Order results based on user preferences
+        ordered_results = queryset.order_by(primary_sort, secondary_sort)
         
         for result in ordered_results:
             if result.analysis_type and result.analysis_type.id not in seen_analysis_types:
@@ -1166,7 +1200,9 @@ def get_latest_analysis_results(request):
             'filters': {
                 'limit': limit,
                 'analysis_type': analysis_type_id,
-                'favorites_only': favorites_only
+                'favorites_only': favorites_only,
+                'sort_by': sort_by,
+                'sort_order': sort_order
             }
         })
     
